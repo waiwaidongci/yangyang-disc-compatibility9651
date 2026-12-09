@@ -1,5 +1,6 @@
 from src.cache import wake_worker
 from src.database import pool
+from src.domain.contract import Parameters
 from src.errors import Problem
 from src.models import audit, datasets, runs
 
@@ -8,11 +9,18 @@ def submit(data, actor_id, key):
     with pool.connection() as conn:
         if datasets.retrieve(conn, data.dataset_id) is None:
             raise Problem(404, "dataset_missing", "Observation batch was not found.")
-        run, created = runs.enqueue(conn, data, actor_id, key)
-        if run["dataset_id"] != data.dataset_id or run["parameters"] != data.parameters.model_dump():
+        requested = Parameters(penalty=data.parameters.penalty)
+        run, created = runs.enqueue(conn, data.dataset_id, requested, actor_id, key)
+        if run["dataset_id"] != data.dataset_id or run["parameters"] != requested.model_dump():
             raise Problem(409, "request_key_conflict", "Use a different idempotency key for this run.")
         if created:
-            audit.record(conn, actor_id, "run.queued", run["id"], {"dataset_id": str(data.dataset_id)})
+            # The submitted penalty is review intent, not model steering: the
+            # audit calibrates its own transport parameter from the batch bytes.
+            audit.record(conn, actor_id, "run.queued", run["id"], {
+                "dataset_id": str(data.dataset_id),
+                "requested_penalty": data.parameters.penalty,
+                "parameters_govern_model": False,
+            })
     if created:
         wake_worker()
     return run

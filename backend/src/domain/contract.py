@@ -16,6 +16,11 @@ MIN_ROWS = 35
 PRIMARY_OUTPUT = 'compatibility_margin'
 
 
+# Calibration candidates for the transport parameter.  Kept next to the schema
+# so a request value can be snapped to the same grid the audit uses.
+PENALTY_GRID = (0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0)
+
+
 class Observation(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False, strict=True)
     id: str = Field(min_length=1, max_length=48, pattern=r"^[A-Za-z0-9._-]+$")
@@ -27,6 +32,12 @@ class Observation(BaseModel):
 
 
 class Parameters(BaseModel):
+    """Accepted request fields.
+
+    ``penalty`` is retained for compatibility with existing clients, but it is
+    recorded only as review intent.  The model the audit scores with is always
+    calibrated from the batch, so no sequence of attempts can raise the score.
+    """
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
     penalty: float = Field(1, ge=0.05, le=12)
 

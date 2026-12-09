@@ -16,3 +16,4 @@ class ReviewItem(ReviewInput):
     run_id: UUID
     reviewer: str
     created_at: datetime
+    report_sha256: str

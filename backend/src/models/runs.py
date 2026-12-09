@@ -1,17 +1,43 @@
+"""Durable run queue plus the exact lineage a handoff must point back to.
+
+Every finished run carries the request that queued it, the parameters that
+actually produced the audit, and a digest of the report.  The digest is what a
+review and a release link to, so the certified model and review protocol can be
+read back byte-for-byte after the fact.
+"""
+import hashlib
+import json
 from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
 
-SUMMARY = "id, dataset_id, parameters, state, attempts, created_at, finished_at, failure"
+SUMMARY = ("id, dataset_id, parameters, effective_parameters, state, attempts, "
+           "created_at, finished_at, review_protocol, selected_penalty, report_sha256, failure")
 
 
-def enqueue(conn, data, actor, key):
-    params = Jsonb(data.parameters.model_dump())
+def report_digest(report):
+    payload = json.dumps(report, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def certified_digest(run):
+    """Digest binding a review/release to the exact report it certified.
+
+    Rows written before the lineage migration have no stored digest; derive the
+    same canonical hash from their report so they stay reviewable.
+    """
+    if run["report_sha256"] is not None:
+        return run["report_sha256"]
+    return report_digest(run["report"]) if run["report"] is not None else None
+
+
+def enqueue(conn, dataset_id, parameters, actor, key):
+    params = Jsonb(parameters.model_dump())
     created = conn.execute(
         f"""INSERT INTO runs(id,dataset_id,parameters,created_by,request_key)
         VALUES (%s,%s,%s,%s,%s) ON CONFLICT(created_by,request_key) DO NOTHING RETURNING {SUMMARY}""",
-        (uuid4(), data.dataset_id, params, actor, key),
+        (uuid4(), dataset_id, params, actor, key),
     ).fetchone()
     if created:
         return created, True
@@ -58,8 +84,14 @@ def claim(conn):
 def finish(conn, run_id, claim_token, report, failure):
     state = "failed" if failure else "succeeded"
     payload = Jsonb(report) if report is not None else None
+    digest = report_digest(report) if report is not None else None
+    protocol = report["review_protocol"] if report is not None else None
+    selected = report["calibration"]["selected_penalty"] if report is not None else None
+    effective = Jsonb(report["parameters"]) if report is not None else None
     return conn.execute(
         """UPDATE runs SET state=%s, report=%s, failure=%s, finished_at=now(),
-        lease_until=NULL, claim_token=NULL WHERE id=%s AND claim_token=%s AND state='running' RETURNING id""",
-        (state, payload, failure, run_id, claim_token),
+        lease_until=NULL, claim_token=NULL, review_protocol=%s, selected_penalty=%s,
+        effective_parameters=%s, report_sha256=%s
+        WHERE id=%s AND claim_token=%s AND state='running' RETURNING id""",
+        (state, payload, failure, protocol, selected, effective, digest, run_id, claim_token),
     ).fetchone()

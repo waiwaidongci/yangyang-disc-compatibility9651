@@ -51,9 +51,9 @@ curl --fail http://127.0.0.1:18260/api/workflow
 2. 值班员通过 `GET /api/disc-read-probes` 定位 `drive-compatibility-b17.csv`。自有批次通过 `POST /api/disc-read-probes` 以名称和 JSON 行导入。CSV 文件通过 `POST /api/disc-read-probes/csv?name=<文件名>` 上传，请求类型为 `text/csv`。
 3. 通过 `POST /api/runs` 提交 `dataset_id` 及可选 `parameters`。重复请求复用 `Idempotency-Key`。
 4. 运行从 `queued` 进入 `running`，最终保存 `succeeded` 或 `failed`。使用 `GET /api/runs/{id}` 获取结果。通过 `GET /api/runs/{id}/triage` 分页取得待复核项。
-5. 审核员检查 线性支持向量机 指标 `balanced_accuracy`。门槛为 ≥ 0.82，低质量输出只能拒绝。
-6. 审核员向 `PUT /api/runs/{id}/review` 写入 `approve` 或 `reject` 及说明。
-7. 下游从 `GET /api/runs/{id}/release` 取带输入 SHA-256 的发布清单，并从同前缀的 `release.csv` 获取观测级或特征级交付。
+5. 审核员检查 线性支持向量机 的复核分 `robust_balanced_accuracy`（重复留出复核的中位分），门槛为 ≥ 0.82。`parameters.penalty` 只记录试参意图，模型参数由批次内容校准，同一批盘无论提交多少版参数，复核模型、复核分、每盘去向都相同。复核分达到门槛但置信下界 `audit_lower_bound` 低于门槛的批次不会放行，也不整批退回，而是标记 `not_standing` 并要求补充复检；明显不达标的批次标记 `insufficient` 并退回补测。
+6. 审核员向 `PUT /api/runs/{id}/review` 写入 `approve` 或 `reject` 及说明。审核记录绑定当次报告的 `report_sha256`、复核口径 `review_protocol` 与校准参数，同一批盘重试审核的结论与每盘去向保持一致。
+7. 下游从 `GET /api/runs/{id}/release` 取带输入 SHA-256、报告 SHA-256、复核口径和校准参数的发布清单，并从同前缀的 `release.csv` 获取观测级或特征级交付。`work-plan` 的每条去向都带 `run_id`、`report_sha256`、`review_protocol` 和 `selected_penalty`，可回读到这一版复核来源。
 
 登录请求样例
 
@@ -82,6 +82,8 @@ curl --fail http://127.0.0.1:18260/api/auth/login \
 | `accepted` | 0–1 |
 
 调优字段为 `penalty`。可查阅 `backend/src/domain/algorithm.py` 中的拟合、指标和导出字段。`fixture.py` 固定模拟数据随机种子，作业保存输入哈希及算法参数。演示数据用于验证代码和交接流程，门槛为该模拟团队的验收设置。
+
+复核口径固定为 `pinned-linear-svc-recheck-v1`：先在与复核无关的固定划分上从 `penalty` 候选网格校准一个模型，再对同一模型做 5 次 5 折重复留出复核，取 5 组复核分的中位数为 `robust_balanced_accuracy`（`balanced_accuracy` 是它的稳定别名）；同时用分层自助法给出 `audit_lower_bound`。校准、划分种子和自助抽样全部由批次 SHA-256 派生，结果可复现。完整口径见 `/api/workflow` 的 `calibration` 与 `review_protocol`。
 
 ## 源码
 

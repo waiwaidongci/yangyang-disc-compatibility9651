@@ -19,6 +19,10 @@ class RunItem(BaseModel):
     dataset_id: UUID
     state: RunState
     parameters: Parameters
+    effective_parameters: Parameters | None = None
+    review_protocol: str | None = None
+    selected_penalty: float | None = None
+    report_sha256: str | None = None
     attempts: int
     created_at: datetime
     finished_at: datetime | None

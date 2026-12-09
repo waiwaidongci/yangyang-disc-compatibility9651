@@ -14,16 +14,25 @@ def publication(run_id):
         if run is None:
             raise Problem(404, "run_missing", "Run was not found.")
         review = reviews.retrieve(conn, run_id)
+    digest = runs.certified_digest(run)
     if review is None or review["verdict"] != Verdict.APPROVE:
         raise Problem(409, "release_not_approved", "Publication requires reviewer approval.")
+    if review["report_sha256"] != digest:
+        raise Problem(409, "review_report_mismatch", "The review does not certify this report version.")
+    report = run["report"]
     return {
         "release_id": run_id,
         "resource": RESOURCE,
         "dataset_id": run["dataset_id"],
-        "dataset_sha256": run["report"]["dataset_sha256"],
-        "handoff": run["report"]["handoff"],
-        "diagnostics": run["report"]["diagnostics"],
-        "artifact": run["report"]["artifact"],
+        "dataset_sha256": report["dataset_sha256"],
+        "report_sha256": digest,
+        "review_protocol": report.get("review_protocol"),
+        "parameters": report.get("parameters"),
+        "calibration": report.get("calibration"),
+        "metrics": report.get("metrics", {}),
+        "handoff": report["handoff"],
+        "diagnostics": report["diagnostics"],
+        "artifact": report["artifact"],
         "review": review,
     }
 
@@ -56,8 +65,17 @@ def artifact_slice(run_id, mode, limit, offset):
 
 
 def view_metadata(release, total, offset):
+    handoff = release["handoff"]
     return {"run_id": release["release_id"], "dataset_sha256": release["dataset_sha256"],
-            "action": release["handoff"]["action"], "total": total, "offset": offset}
+            "report_sha256": release["report_sha256"], "review_protocol": release["review_protocol"],
+            "selected_penalty": release["calibration"]["selected_penalty"],
+            "action": handoff["action"], "status": handoff["status"],
+            "lower_bound": handoff["lower_bound"], "total": total, "offset": offset}
+
+def work(row, lineage):
+    return {"id": row["id"], "estimate": row[PRIMARY_OUTPUT],
+            "disposition": "inspect" if row["review"] else "routine", **lineage}
+
 
 def workflow_view(run_id, mode, limit, offset, selecting):
     """Expose an approved prediction as a bounded worklist for the receiving shift."""
@@ -65,10 +83,13 @@ def workflow_view(run_id, mode, limit, offset, selecting):
     all_records = release["artifact"]["records"]
     if selecting and selecting != PRIMARY_OUTPUT:
         raise Problem(422, "invalid_work_plan_field", "Use this workflow's primary result for work planning.")
-    def work(row):
-        return {"id": row["id"], "estimate": row[PRIMARY_OUTPUT],
-                "disposition": "inspect" if row["review"] else "routine"}
+    lineage = {
+        "run_id": str(release["release_id"]),
+        "report_sha256": release["report_sha256"],
+        "review_protocol": release["review_protocol"],
+        "selected_penalty": release["calibration"]["selected_penalty"],
+    }
     inspect = sum(bool(row["review"]) for row in all_records)
     return {**view_metadata(release, len(rows), offset), "estimate_field": PRIMARY_OUTPUT,
             "inspect_total": inspect, "routine_total": len(all_records) - inspect,
-            "items": [work(row) for row in page]}
+            "items": [work(row, lineage) for row in page]}

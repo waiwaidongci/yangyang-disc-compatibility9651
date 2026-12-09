@@ -23,12 +23,16 @@ def health():
 
 @router.get("/api/workflow")
 def workflow():
+    from src.domain.algorithm import PENALTY_GRID, PROTOCOL
+
     return {
         "project": contract.SLUG, "title": contract.TITLE, "method": contract.METHOD,
         "team": contract.TEAM, "workflow": contract.WORKFLOW, "downstream": contract.DOWNSTREAM,
         "resource": f"/api/{contract.RESOURCE}", "sample_file": contract.SAMPLE_FILE,
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
+        "calibration": {"grid": list(PENALTY_GRID), "selected_from": "dataset_sha256"},
+        "review_protocol": PROTOCOL,
         "handoff_rule": decision.RULE,
     }
 
